@@ -114,19 +114,19 @@ def neutralize(z: pd.Series, df: pd.DataFrame, how) -> pd.Series:
     how = set(how or [])
     if not how or len(z) < 10:
         return z
-    cols = []
-    if "industry" in how:
-        ind = df["industry"].fillna("未知")
-        cols.append(pd.get_dummies(ind, dtype=float).values)
-    else:
-        cols.append(np.ones((len(z), 1)))
+    y = z.astype(float)
+    lmv = None
     if "size" in how:
         lmv = np.log(df["float_mv"].where(df["float_mv"] > 0))
-        cols.append(lmv.fillna(lmv.median()).fillna(0).values.reshape(-1, 1))
-    X = np.hstack(cols)
-    y = z.values.astype(float)
-    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
-    resid = pd.Series(y - X @ beta, index=z.index)
+        lmv = lmv.fillna(lmv.median()).fillna(0)
+    # 等价于对哑变量做 OLS：先在行业内（或全截面）去均值，再对去均值后的市值做一元回归（FWL 定理），速度快得多
+    key = df["industry"].fillna("未知") if "industry" in how else pd.Series(0, index=df.index)
+    resid = y - y.groupby(key.values).transform("mean")
+    if lmv is not None:
+        x = lmv - lmv.groupby(key.values).transform("mean")
+        sxx = float(x.values @ x.values)
+        if sxx > 1e-12:
+            resid = resid - x * (float(x.values @ resid.values) / sxx)
     sd = resid.std()
     return (resid - resid.mean()) / (sd if sd and np.isfinite(sd) else 1.0)
 
