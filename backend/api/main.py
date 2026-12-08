@@ -292,6 +292,17 @@ def stock_balance(code: str, refresh: bool = False):
 
 
 # ---------------- 对比 ----------------
+@app.get("/api/compare/candidates")
+def compare_candidates():
+    """公司对比的候选列表：最新交易日全部股票，含行业大类，按流通市值（亿元）从大到小。"""
+    from backend.fin_deciles import SECTORS, sector_of
+    df = query_df("""SELECT code, name, industry, float_mv FROM factor_daily
+                     WHERE date = ? AND coalesce(is_st, false) = false AND float_mv IS NOT NULL
+                     ORDER BY float_mv DESC""", [_latest()])
+    df["sector"] = df.industry.map(sector_of)
+    return {"sectors": list(SECTORS), "rows": records(df)}
+
+
 @app.get("/api/compare")
 def compare(codes: str, years: int = 3):
     cl = [c for c in codes.split(",") if c][:6]
@@ -312,7 +323,7 @@ def compare(codes: str, years: int = 3):
                        "values": [round(float(x), 4) for x in nav]})
         stats.append({"code": code, "ann_return": float(nav.iloc[-1] ** (252 / n) - 1) * 100 if n > 0 else None,
                       "ann_vol": float(g.ret.std() * np.sqrt(252) * 100), "max_dd": float(dd * 100)})
-    snap = query_df(f"""SELECT {', '.join(screener.SNAPSHOT_COLS)} FROM factor_daily
+    snap = query_df(f"""SELECT {', '.join(screener.SNAPSHOT_COLS)} FROM factor_view
                         WHERE code IN (SELECT unnest(?::VARCHAR[])) AND date = ?""", [cl, _latest()])
     snap = snap.merge(pd.DataFrame(stats), on="code", how="left") if stats else snap
     return {"series": series, "table": records(snap)}
@@ -422,16 +433,22 @@ def _pool_filters(pool_id, rules, industries, expr):
     return rules, industries, expr
 
 
-@app.post("/api/backtest")
-def backtest(req: BacktestReq):
-    from backend.backtest.engine import BacktestParams, FactorSpec, run_backtest
+def _backtest_params(req: BacktestReq):
+    from backend.backtest.engine import BacktestParams, FactorSpec
 
     rules, industries, expr = _pool_filters(req.pool_id, [r.model_dump() for r in req.rules], req.industries, req.expr)
-    p = BacktestParams(
+    return BacktestParams(
         factors=[FactorSpec(f.name, f.weight, f.direction) for f in req.factors],
         start=req.start, end=req.end, freq=req.freq, top_n=req.top_n, rules=rules, industries=industries,
         benchmark=req.benchmark, commission=req.commission, slippage=req.slippage, universe=req.universe,
         neutralize=req.neutralize, expr=expr, min_amount=req.min_amount, exclude_st=req.exclude_st)
+
+
+@app.post("/api/backtest")
+def backtest(req: BacktestReq):
+    from backend.backtest.engine import run_backtest
+
+    p = _backtest_params(req)
     try:
         res = run_backtest(p)
     except (ValueError, FormulaError) as e:
@@ -486,6 +503,28 @@ def delete_backtest(run_id: str):
     return {"ok": True}
 
 
+@app.get("/api/backtests/{run_id}/attribution")
+def backtest_attribution(run_id: str):
+    """按保存的回测参数用当前数据重放持仓，做行业 / 风格 / 特质归因。"""
+    from backend.backtest.attribution import attribute
+    from backend.backtest.engine import run_backtest
+    df = query_df("SELECT params FROM backtest_run WHERE run_id = ?", [run_id])
+    if df.empty:
+        raise HTTPException(404, "回测记录不存在")
+    req = BacktestReq.model_validate_json(df.params.iloc[0])
+
+    def compute():
+        trace: dict = {}
+        p = _backtest_params(req)
+        run_backtest(p, trace)
+        return attribute(trace["weights"], trace["nav"], p.benchmark)
+
+    try:
+        return _cached_analysis("attr:" + req.model_dump_json(), compute)
+    except (ValueError, FormulaError) as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/backtests/{run_id}")
 def get_backtest(run_id: str):
     df = query_df("SELECT run_id, name, params, result FROM backtest_run WHERE run_id = ?", [run_id])
@@ -525,6 +564,41 @@ _etl_lock = threading.Lock()
 
 class FinDownloadReq(BaseModel):
     report_date: dt.date
+
+
+@app.get("/api/financials/sectors")
+def financial_sectors():
+    from backend.fin_deciles import SECTORS
+    return list(SECTORS)
+
+
+@app.get("/api/financials/deciles")
+def financial_deciles(start: dt.date = dt.date(2015, 1, 1), end: dt.date | None = None, date: dt.date | None = None,
+                      sector: str | None = None, neutral: bool = False):
+    """财务指标分层。不传 date：2015 年至今月度调仓的各组年化收益；传 date：吸附到最近的报告期，返回该期截面的区间收益。
+    sector 限定行业大类，neutral 为行业内分组。缺少数据的指标返回 available=false。"""
+    from backend.fin_deciles import decile_at, decile_returns, nearest_period
+    try:
+        if date:
+            return _cached_analysis(f"fin_deciles_at:{nearest_period(date)}:{sector}:{neutral}",
+                                    lambda: decile_at(date, sector, neutral))
+        return _cached_analysis(f"fin_deciles:{start}:{end}:{sector}:{neutral}",
+                                lambda: decile_returns(start, end, sector, neutral))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/financials/liquidity")
+def financial_liquidity(report_date: dt.date | None = None, sector: str | None = None,
+                        universe_only: bool = False, limit: int = Query(200, ge=1, le=2000)):
+    """流动性看板：一年内到期债务 vs 账上现金的缺口（金融行业除外）。口径见 backend/liquidity.py。"""
+    from backend import liquidity
+    try:
+        r = liquidity.snapshot(report_date, sector, universe_only, limit)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    r["rows"] = records(r["rows"])
+    return r
 
 
 @app.post("/api/etl/financials")
@@ -674,6 +748,21 @@ def analysis_factor(req: AnalysisReq):
                        industries=industries, expr=expr, min_amount=req.min_amount)
     try:
         return _cached_analysis("factor:" + req.model_dump_json(), lambda: analyze_factor(p))
+    except (ValueError, FormulaError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/analysis/diagnose")
+def analysis_diagnose(req: AnalysisReq):
+    """单因子诊断：四种中性化版本的分层 / 多空 / IC，以及风格、行业相关性。neutralize 字段被忽略。"""
+    from backend.analysis import AnalysisParams
+    from backend.factor_diag import diagnose_factor
+    rules, industries, expr = _pool_filters(req.pool_id, [], [], req.expr)
+    p = AnalysisParams(factor=req.factor, direction=req.direction, start=req.start, end=req.end, freq=req.freq,
+                       groups=req.groups, universe=req.universe, rules=rules, industries=industries, expr=expr,
+                       min_amount=req.min_amount)
+    try:
+        return _cached_analysis("diag:" + req.model_dump_json(), lambda: diagnose_factor(p))
     except (ValueError, FormulaError) as e:
         raise HTTPException(400, str(e))
 
