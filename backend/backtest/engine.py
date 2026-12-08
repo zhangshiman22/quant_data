@@ -75,7 +75,8 @@ def score_cross_section(snap: pd.DataFrame, p: BacktestParams, d: dt.date | None
     return df.assign(score=score).sort_values("score", ascending=False)
 
 
-def run_backtest(p: BacktestParams) -> dict:
+def run_backtest(p: BacktestParams, trace: dict | None = None) -> dict:
+    """trace 非空时写入每日收盘持仓权重 trace["weights"] 与日频净值 trace["nav"]，供归因使用。"""
     known = all_factors()
     for f in p.factors:
         if f.name not in known:
@@ -112,6 +113,7 @@ def run_backtest(p: BacktestParams) -> dict:
     nav = np.empty(len(cal_list))
     turnovers, holdings_log = [], []
     started = False
+    weights: dict = {}
     for i, d in enumerate(cal_list):
         if i in exec_targets:
             started = True
@@ -149,11 +151,16 @@ def run_backtest(p: BacktestParams) -> dict:
             turnovers.append((buys + sells) / 2 / total if total > 0 else 0)
             holdings_log.append({"date": str(d), "codes": [codes[k] for k in np.flatnonzero(units > 0)]})
         nav[i] = cash + np.nansum(units * close_ff[i]) if started else 1.0
+        if trace is not None:
+            held_idx = np.flatnonzero(units > 0)
+            weights[d] = (held_idx, np.nan_to_num(units[held_idx] * close_ff[i, held_idx]) / nav[i])
 
     nav_s = pd.Series(nav, index=pd.to_datetime(cal_list))
     first_exec = min(exec_targets) if exec_targets else 0
     nav_s = nav_s.iloc[max(first_exec - 1, 0):]
     nav_s = nav_s / nav_s.iloc[0]
+    if trace is not None:
+        trace.update(weights=weights, nav=nav_s)
 
     bench = query_df("SELECT date, close FROM index_daily WHERE code = ? AND date BETWEEN ? AND ? ORDER BY date",
                      [p.benchmark, nav_s.index[0].date(), end])
