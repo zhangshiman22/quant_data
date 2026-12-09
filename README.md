@@ -30,6 +30,7 @@ cd frontend && npm install && npm run dev      # 打开 http://localhost:5173
 | `python -m backend.cli etl --refresh-stocks` | 同上，并强制刷新股票列表 / 当前成分股 |
 | `python -m backend.cli etl --scope core` | 只更新当前沪深300+中证500（约 800 只） |
 | `python -m backend.cli prices` | 仅增量更新行情（全 A 股，已退市且已有数据的跳过） |
+| `python -m backend.cli finextra` | 补拉资产负债表/现金流量表字段（存货、应收、其他应付、经营现金流等，约 35 分钟），供财报页「指标分层」使用 |
 | `python -m backend.cli st` / `shares` / `members` / `dividends` | 历史 ST / 退市股流通股本 / 历史成分股 / 分红送配 |
 | `python -m backend.cli financials --date 2024-12-31` | 下载指定报告期财报（可多次 `--date`） |
 | `python -m backend.cli factors` | 仅重建因子表和情绪指数 |
