@@ -143,3 +143,29 @@ CREATE TABLE IF NOT EXISTS balance_sheet (
     fetched_at  TIMESTAMP,
     PRIMARY KEY (code, report_date)
 );
+
+-- 资产负债表 / 现金流量表补充字段（东方财富 RPT_F10_FINANCE_GBALANCE / GCASHFLOW，现金流为年内累计值）
+CREATE TABLE IF NOT EXISTS fin_extra (
+    code           VARCHAR,
+    report_date    DATE,
+    notice_date    DATE,      -- 公告日
+    effective_date DATE,      -- 回测可用日 = min(公告日, 法定披露截止日)
+    inventory      DOUBLE,    -- 存货
+    receivable     DOUBLE,    -- 应收账款
+    other_payable  DOUBLE,    -- 其他应付款（合计项，含应付利息/股利）
+    tax_payable    DOUBLE,    -- 应交税费
+    other_cur_liab DOUBLE,    -- 其他流动负债
+    op_cash_out    DOUBLE,    -- 经营活动现金流出小计（累计）
+    op_cash_net    DOUBLE,    -- 经营活动现金流量净额（累计）
+    sales_cash     DOUBLE,    -- 销售商品、提供劳务收到的现金（累计）
+    PRIMARY KEY (code, report_date)
+);
+
+-- 流动性看板字段（一年内到期债务 vs 账上现金），存量表用 ADD COLUMN 迁移
+ALTER TABLE fin_extra ADD COLUMN IF NOT EXISTS cash          DOUBLE;  -- 货币资金
+ALTER TABLE fin_extra ADD COLUMN IF NOT EXISTS trade_fin     DOUBLE;  -- 交易性金融资产
+ALTER TABLE fin_extra ADD COLUMN IF NOT EXISTS short_loan    DOUBLE;  -- 短期借款
+ALTER TABLE fin_extra ADD COLUMN IF NOT EXISTS due_1y        DOUBLE;  -- 一年内到期的非流动负债（含一年内到期的租赁负债）
+ALTER TABLE fin_extra ADD COLUMN IF NOT EXISTS short_bond    DOUBLE;  -- 应付短期债券
+ALTER TABLE fin_extra ADD COLUMN IF NOT EXISTS note_payable  DOUBLE;  -- 应付票据
+ALTER TABLE fin_extra ADD COLUMN IF NOT EXISTS total_cur_liab DOUBLE; -- 流动负债合计
