@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Card, Empty, ErrorBox, Loading, PageHeader, Segmented } from '../components/ui'
 import { Chart, axisStyle } from '../components/Chart'
 import { StockSearch } from '../components/StockSearch'
+import { CompanyList, DRAG_TYPE } from '../components/CompanyList'
 import { useFetch } from '../lib/hooks'
 import { useColors } from '../lib/theme'
 import { fmt, pct, shortCode } from '../lib/format'
@@ -48,13 +49,21 @@ export default function Compare() {
     return data.table.map(r => ({ name: r.name, value: RADAR.map(d => rank(d.key, r[d.key], d.invert)) }))
   }, [data, universe.data])
 
+  const [over, setOver] = useState(false)
   const add = (r: Row) => setPicked(p => (p.some(x => x.code === r.code) || p.length >= 6 ? p : [...p, r]))
 
   return (
     <>
       <PageHeader eyebrow="Compare" title="公司对比" desc="最多选择 6 家公司，对比走势、财务与因子画像"
         right={<StockSearch onSelect={add} placeholder="添加公司…" />} />
-      <div className="mb-4 flex flex-wrap gap-2">
+      <div className="grid items-start gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+      <div className="lg:sticky lg:top-4"><CompanyList picked={picked.map(p => p.code)} onAdd={add} full={picked.length >= 6} /></div>
+      <div className="min-w-0">
+      <div className={`mb-4 flex min-h-[46px] flex-wrap items-center gap-2 rounded-xl border border-dashed p-2 ${over ? 'border-accent bg-surface-2' : 'border-line'}`}
+        onDragOver={e => { if (e.dataTransfer.types.includes(DRAG_TYPE)) { e.preventDefault(); setOver(true) } }}
+        onDragLeave={() => setOver(false)}
+        onDrop={e => { e.preventDefault(); setOver(false); try { add(JSON.parse(e.dataTransfer.getData(DRAG_TYPE))) } catch { /* ignore */ } }}>
+        {!picked.length && <span className="px-2 text-[13px] text-faint">把左侧公司拖到这里（最多 6 家）</span>}
         {picked.map((p, i) => (
           <span key={p.code} className="card inline-flex items-center gap-2 px-3 py-1.5 text-[13px]">
             <span className="h-2 w-2 rounded-full" style={{ background: c.series[i % c.series.length] }} />
@@ -126,6 +135,8 @@ export default function Compare() {
           </Card>
         </>
       )}
+      </div>
+      </div>
     </>
   )
 }
