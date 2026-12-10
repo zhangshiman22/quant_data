@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Badge, Button, Card, Empty, ErrorBox, Field, Loading, PageHeader, Segmented, cx } from '../components/ui'
 import { Chart, axisStyle } from '../components/Chart'
 import { DataTable } from '../components/DataTable'
+import { RiskPanel, type Risk } from '../components/RiskPanel'
 import { FactorSelect, FormulaInput, NeutralToggle, UniverseSelect } from '../components/FactorSelect'
 import { TimeRange, drawdown, sliceWindow, windowBounds, type Win } from '../components/TimeRange'
 import { api, type Row } from '../lib/api'
@@ -21,6 +22,7 @@ interface Result {
   yearly: { year: number; ret: number | null; bench: number | null }[]
   holdings: { date: string | null; stocks: Row[] }
   n_rebalance: number
+  risk?: Risk
 }
 
 const TEMPLATES: { name: string; factors: FactorIn[] }[] = [
@@ -80,6 +82,10 @@ function CompareView({ items, onClose }: { items: CompareItem[]; onClose: () => 
           { key: 'sharpe', label: '夏普', align: 'right', render: r => fmt(r.sharpe) },
           { key: 'max_drawdown', label: '最大回撤', align: 'right', render: r => <span className="text-down">{ratio(r.max_drawdown, 1)}</span> },
           { key: 'calmar', label: '卡玛', align: 'right', render: r => fmt(r.calmar) },
+          { key: 'sortino', label: 'Sortino', align: 'right', render: r => fmt(r.sortino) },
+          { key: 'downside_vol', label: '下行波动', align: 'right', render: r => r.downside_vol == null ? '—' : ratio(r.downside_vol, 1) },
+          { key: 'var_95', label: '日VaR95', align: 'right', render: r => r.var_95 == null ? '—' : ratio(r.var_95, 2) },
+          { key: 'cvar_95', label: '日CVaR95', align: 'right', render: r => r.cvar_95 == null ? '—' : ratio(r.cvar_95, 2) },
           { key: 'info_ratio', label: '信息比率', align: 'right', render: r => fmt(r.info_ratio) },
           { key: 'monthly_win_rate', label: '月胜率', align: 'right', render: r => ratio(r.monthly_win_rate, 0) },
           { key: 'avg_turnover', label: '换手', align: 'right', render: r => ratio(r.avg_turnover, 0) },
@@ -118,6 +124,7 @@ function Results({ r }: { r: Result }) {
   const nav = useNavigate()
   const m = r.metrics
   const [win, setWin] = useState<Win>({ preset: 'ALL' })
+  const [tab, setTab] = useState<'perf' | 'risk'>('perf')
   const w = sliceWindow(r.series.dates, { nav: r.series.nav, bench: r.series.bench }, win, ['nav', 'bench'])
   const dd = drawdown(w.series.nav)
   const last = r.series.dates[r.series.dates.length - 1] ?? ''
@@ -131,6 +138,8 @@ function Results({ r }: { r: Result }) {
   const maxAbs = Math.max(5, ...heat.map(h => Math.abs((h[2] as number) ?? 0)))
   return (
     <div className="space-y-4">
+      <Segmented value={tab} onChange={setTab} options={[{ value: 'perf', label: '绩效' }, { value: 'risk', label: '风险' }]} />
+      {tab === 'risk' ? <RiskPanel key={r.run_id} risk={r.risk} runId={r.run_id} params={r.params} /> : <>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <MetricCard label="年化收益" value={ratio(m.annual_return, 2, true)} cls={trendClass(m.annual_return)} sub={`基准 ${ratio(m.bench_annual_return, 2, true)}`} />
         <MetricCard label="年化超额" value={ratio(m.excess_annual, 2, true)} cls={trendClass(m.excess_annual)} sub={`信息比率 ${fmt(m.info_ratio)}`} />
@@ -202,6 +211,7 @@ function Results({ r }: { r: Result }) {
           ))}
         </div>
       </Card>
+      </>}
     </div>
   )
 }
